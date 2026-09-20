@@ -48,7 +48,7 @@ class PlayingFileServiceTest {
     private Playing playing;
 
     @InjectMocks
-    private PlayingFileService playingFileService;
+    private PlayingRecordingUploadService playingFileService;
 
     private Long userId;
     private Long playingId;

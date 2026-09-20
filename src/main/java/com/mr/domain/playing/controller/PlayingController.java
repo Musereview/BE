@@ -7,7 +7,7 @@ import com.mr.domain.playing.dto.res.MidiEventSaveResponse;
 import com.mr.domain.playing.dto.res.AnalysisContextResponse;
 import com.mr.domain.playing.dto.res.PlayingStartResponse;
 import com.mr.domain.playing.dto.res.RecordingUploadUrlResponse;
-import com.mr.domain.playing.service.PlayingFileService;
+import com.mr.domain.playing.service.PlayingRecordingUploadService;
 import com.mr.domain.playing.service.PlayingQueryService;
 import com.mr.domain.playing.service.PlayingService;
 import com.mr.global.apipayload.ApiResponse;
@@ -32,7 +32,7 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlayingController {
 
     private final PlayingService playingService;
-    private final PlayingFileService playingFileService;
+    private final PlayingRecordingUploadService playingFileService;
     private final PlayingQueryService playingQueryService;
 
     @Operation(

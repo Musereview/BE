@@ -7,7 +7,7 @@ import com.mr.domain.playing.dto.res.MidiEventSaveResponse;
 import com.mr.domain.playing.dto.res.AnalysisContextResponse;
 import com.mr.domain.playing.dto.res.RecordingUploadUrlResponse;
 import com.mr.domain.playing.entity.enums.MidiType;
-import com.mr.domain.playing.service.PlayingFileService;
+import com.mr.domain.playing.service.PlayingRecordingUploadService;
 import com.mr.domain.playing.service.PlayingQueryService;
 import com.mr.domain.playing.service.PlayingService;
 import com.mr.domain.user.entity.enums.UserRole;
@@ -65,7 +65,7 @@ class PlayingControllerTest {
     private PlayingService playingService;
 
     @Mock
-    private PlayingFileService playingFileService;
+    private PlayingRecordingUploadService playingFileService;
 
     @Mock
     private PlayingQueryService playingQueryService;

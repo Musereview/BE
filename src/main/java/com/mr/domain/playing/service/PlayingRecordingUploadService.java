@@ -14,7 +14,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @RequiredArgsConstructor
-public class PlayingFileService {
+public class PlayingRecordingUploadService {
 
     private final PlayingRepository playingRepository;
     private final S3FileService s3FileService;
