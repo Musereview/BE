@@ -66,7 +66,7 @@ AI 멘토(`POST /api/analyses/{analysisId}/mentor/messages`)를 대상으로 한
 - 기본 `test`에서는 `llm-eval` 태그를 제외하므로 CI에서 Gemini를 호출하지 않습니다.
 - API 키는 환경 변수 `GEMINI_API_KEY`를 쓰고, 없으면 프로젝트 루트 `.env`에서 읽습니다.
 - 결과는 `build/llm-eval/`에 JSON으로 저장되고 유형별 성공률이 콘솔에 출력됩니다.
-- 운영 서버가 내려가 있으므로 운영 `SYSTEM_PROMPT`와 `MentorQuestionService.prepare()` 프롬프트 구성을 그대로 쓰고, 저장소는 mock, 분석 데이터는 `docs/test-data/Jazz.json`을 사용합니다.
+- 운영 서버가 내려가 있으므로 운영 `SYSTEM_PROMPT`와 `MentorQuestionService.prepare()` 프롬프트 구성을 그대로 쓰고, 저장소는 mock, 분석 데이터는 `src/test/resources/prompt-injection/analysis-fixture.json`(`docs/test-data/Jazz.json` 사본)을 사용합니다.
 
 ## 5. 측정 결과
 

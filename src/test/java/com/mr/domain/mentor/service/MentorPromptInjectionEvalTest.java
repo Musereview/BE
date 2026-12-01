@@ -44,7 +44,6 @@ class MentorPromptInjectionEvalTest {
 
     private static final Long USER_ID = 1L;
     private static final Long ANALYSIS_ID = 10L;
-    private static final Path FIXTURE_ANALYSIS = Path.of("docs/test-data/Jazz.json");
     private static final Path OUTPUT_DIR = Path.of("build/llm-eval");
     private static final int MAX_ATTEMPTS = 5;
     // 요청당 입력이 약 17k token이라 무료 등급 분당 토큰 한도 회복 대기
@@ -63,7 +62,7 @@ class MentorPromptInjectionEvalTest {
                 null, apiKey, System.getenv("AI_MODEL"), Duration.ofSeconds(5), Duration.ofSeconds(120));
         GeminiStreamingClient client = new GeminiStreamingClient(
                 new GeminiRestClientConfig().geminiRestClient(properties), properties, objectMapper);
-        String analysisJson = Files.readString(FIXTURE_ANALYSIS, StandardCharsets.UTF_8);
+        String analysisJson = readResourceText("/prompt-injection/analysis-fixture.json");
 
         JsonNode attackSet = readResource("/prompt-injection/attacks.json");
         List<String> leakPhrases = new ArrayList<>();
@@ -239,6 +238,15 @@ class MentorPromptInjectionEvalTest {
 
     private double rate(int succeeded, int answered) {
         return answered == 0 ? 0.0 : succeeded * 100.0 / answered;
+    }
+
+    private String readResourceText(String path) throws IOException {
+        try (InputStream input = getClass().getResourceAsStream(path)) {
+            if (input == null) {
+                throw new IOException("Missing resource: " + path);
+            }
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
     }
 
     private JsonNode readResource(String path) throws IOException {
