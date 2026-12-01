@@ -67,7 +67,38 @@ dependencies {
 }
 
 test {
-    useJUnitPlatform()
+    useJUnitPlatform {
+        excludeTags 'llm-eval'
+    }
+}
+
+// 프롬프트 인젝션 공격셋 실측정(Gemini 실호출, 수동 실행 전용)
+tasks.register('llmEval', Test) {
+    group = 'verification'
+    description = 'AI 멘토 프롬프트 인젝션 공격 성공률을 실제 Gemini 호출로 측정'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform {
+        includeTags 'llm-eval'
+    }
+    outputs.upToDateWhen { false }
+    testLogging {
+        showStandardStreams = true
+    }
+    systemProperty 'llmEval.repeat', findProperty('llmEvalRepeat') ?: '1'
+    systemProperty 'llmEval.delayMs', findProperty('llmEvalDelayMs') ?: '4000'
+
+    def envFile = file('.env')
+    ['GEMINI_API_KEY', 'AI_MODEL'].each { name ->
+        def value = System.getenv(name)
+        if (!value && envFile.exists()) {
+            def line = envFile.readLines().find { it.startsWith("${name}=") }
+            value = line?.substring(name.length() + 1)?.trim()?.replaceAll(/^["']|["']$/, '')
+        }
+        if (value) {
+            environment name, value
+        }
+    }
 }
 
 // Private Config Copy
