@@ -76,6 +76,9 @@ src/main/resources/application.example.yml
 !/docs/runbook/
 /docs/runbook/*
 !/docs/runbook/index-recovery.md
+!/docs/security/
+/docs/security/*
+!/docs/security/prompt-injection-threat-model.md
 
 # Claude
 /.claude/
