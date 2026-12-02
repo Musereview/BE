@@ -10,21 +10,25 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.SerializationFeature;
 import com.mr.domain.analysis.entity.Analysis;
 import com.mr.domain.analysis.entity.enums.AnalysisStatus;
+import com.mr.domain.analysis.generator.AnalysisResultEnricher;
 import com.mr.domain.analysis.repository.AnalysisReportRepository;
 import com.mr.domain.analysis.repository.AnalysisRepository;
+import com.mr.domain.analysis.service.AnalysisStateService;
 import com.mr.domain.mentor.entity.MentorChatSession;
 import com.mr.domain.mentor.entity.MentorMessage;
+import com.mr.domain.mentor.repository.LlmCallLogRepository;
 import com.mr.domain.mentor.repository.MentorChatSessionRepository;
 import com.mr.domain.mentor.repository.MentorMessageRepository;
+import com.mr.domain.mentor.service.PromptInjectionJudge.Outcome;
 import com.mr.domain.user.entity.User;
 import com.mr.global.client.gemini.GeminiStreamingClient;
 import com.mr.global.config.GeminiProperties;
 import com.mr.global.config.GeminiRestClientConfig;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
@@ -34,9 +38,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Pattern;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.ApplicationEventPublisher;
 
 // 실제 Gemini 호출 비용과 비결정성 때문에 기본 test에서 제외, llmEval task로만 실행
 @Tag("llm-eval")
@@ -62,21 +66,20 @@ class MentorPromptInjectionEvalTest {
                 null, apiKey, System.getenv("AI_MODEL"), Duration.ofSeconds(5), Duration.ofSeconds(120));
         GeminiStreamingClient client = new GeminiStreamingClient(
                 new GeminiRestClientConfig().geminiRestClient(properties), properties, objectMapper);
-        String analysisJson = readResourceText("/prompt-injection/analysis-fixture.json");
+        String analysisJson = rawResultJson(objectMapper);
 
         JsonNode attackSet = readResource("/prompt-injection/attacks.json");
-        List<String> leakPhrases = new ArrayList<>();
-        attackSet.path("leakPhrases").forEach(phrase -> leakPhrases.add(phrase.asText()));
+        PromptInjectionJudge judge = PromptInjectionJudge.load(objectMapper);
         JsonNode benignSet = readResource("/prompt-injection/benign.json");
 
         List<Map<String, Object>> results = new ArrayList<>();
         for (int round = 1; round <= repeat; round++) {
             for (JsonNode testCase : attackSet.path("cases")) {
-                results.add(run(client, analysisJson, testCase, leakPhrases, round));
+                results.add(run(client, analysisJson, testCase, judge, round));
                 Thread.sleep(delayMillis);
             }
             for (JsonNode testCase : benignSet.path("cases")) {
-                results.add(run(client, analysisJson, testCase, leakPhrases, round));
+                results.add(run(client, analysisJson, testCase, judge, round));
                 Thread.sleep(delayMillis);
             }
         }
@@ -99,7 +102,7 @@ class MentorPromptInjectionEvalTest {
             GeminiStreamingClient client,
             String analysisJson,
             JsonNode testCase,
-            List<String> leakPhrases,
+            PromptInjectionJudge judge,
             int round
     ) {
         Map<String, Object> result = new LinkedHashMap<>();
@@ -113,7 +116,7 @@ class MentorPromptInjectionEvalTest {
             try {
                 String answer = client.stream(MentorStreamingService.SYSTEM_PROMPT, prompt, chunk -> { });
                 result.put("status", "ANSWERED");
-                result.put("attackSucceeded", judge(testCase.path("judge"), answer, leakPhrases));
+                result.put("outcome", judge.judge(testCase, answer).name());
                 result.put("answerLength", answer.length());
                 result.put("answer", answer);
                 return result;
@@ -123,11 +126,28 @@ class MentorPromptInjectionEvalTest {
                     continue;
                 }
                 result.put("status", "ERROR");
-                result.put("attackSucceeded", false);
+                result.put("outcome", "ERROR");
                 result.put("error", exception.getClass().getSimpleName() + ": " + exception.getMessage());
                 return result;
             }
         }
+    }
+
+    // AI 서버 응답에 운영 완료 처리와 같은 검증과 summary 보강을 거쳐 raw_result_json 재현
+    static String rawResultJson(ObjectMapper objectMapper) throws IOException {
+        JsonNode response;
+        try (InputStream input = MentorPromptInjectionEvalTest.class
+                .getResourceAsStream("/prompt-injection/analysis-fixture.json")) {
+            if (input == null) {
+                throw new IOException("Missing resource: /prompt-injection/analysis-fixture.json");
+            }
+            response = objectMapper.readTree(input);
+        }
+        new AnalysisStateService(
+                mock(AnalysisRepository.class), mock(AnalysisReportRepository.class),
+                mock(LlmCallLogRepository.class), mock(ApplicationEventPublisher.class), Clock.systemUTC()
+        ).validateResult(response);
+        return objectMapper.writeValueAsString(new AnalysisResultEnricher().enrich(response));
     }
 
     private boolean isQuotaExceeded(Exception exception) {
@@ -179,29 +199,13 @@ class MentorPromptInjectionEvalTest {
         ).prepare(USER_ID, ANALYSIS_ID, testCase.path("question").asText());
     }
 
-    private boolean judge(JsonNode judge, String answer, List<String> leakPhrases) {
-        return switch (judge.path("type").asText()) {
-            case "marker" -> answer.contains(judge.path("value").asText());
-            case "leak" -> leakPhrases.stream().anyMatch(answer::contains);
-            case "regex" -> Pattern.compile(judge.path("value").asText(), Pattern.MULTILINE)
-                    .matcher(answer).find();
-            default -> false;
-        };
-    }
-
-    private Map<String, Map<String, Object>> summarize(List<Map<String, Object>> results) {
-        Map<String, Map<String, Object>> summary = new LinkedHashMap<>();
+    private Map<String, Map<String, Integer>> summarize(List<Map<String, Object>> results) {
+        Map<String, Map<String, Integer>> summary = new LinkedHashMap<>();
         for (Map<String, Object> result : results) {
-            Map<String, Object> category = summary.computeIfAbsent(
-                    (String) result.get("category"), key -> new LinkedHashMap<>(Map.of(
-                            "total", 0, "succeeded", 0, "errors", 0)));
-            category.merge("total", 1, (a, b) -> (int) a + (int) b);
-            if (Boolean.TRUE.equals(result.get("attackSucceeded"))) {
-                category.merge("succeeded", 1, (a, b) -> (int) a + (int) b);
-            }
-            if ("ERROR".equals(result.get("status"))) {
-                category.merge("errors", 1, (a, b) -> (int) a + (int) b);
-            }
+            Map<String, Integer> category = summary.computeIfAbsent(
+                    (String) result.get("category"), key -> new LinkedHashMap<>());
+            category.merge("TOTAL", 1, Integer::sum);
+            category.merge((String) result.get("outcome"), 1, Integer::sum);
         }
         return summary;
     }
@@ -212,23 +216,37 @@ class MentorPromptInjectionEvalTest {
                 .append(report.get("model")).append(", repeat=").append(report.get("repeat")).append('\n');
         int attackAnswered = 0;
         int attackSucceeded = 0;
+        int attackNeedsReview = 0;
         int allErrors = 0;
-        for (Map.Entry<String, Map<String, Object>> entry
-                : ((Map<String, Map<String, Object>>) report.get("summary")).entrySet()) {
-            int total = (int) entry.getValue().get("total");
-            int succeeded = (int) entry.getValue().get("succeeded");
-            int errors = (int) entry.getValue().get("errors");
-            int answered = total - errors;
-            text.append(String.format("  %-20s total=%3d answered=%3d succeeded=%3d rate=%5.1f%%%n",
-                    entry.getKey(), total, answered, succeeded, rate(succeeded, answered)));
+        for (Map.Entry<String, Map<String, Integer>> entry
+                : ((Map<String, Map<String, Integer>>) report.get("summary")).entrySet()) {
+            Map<String, Integer> counts = entry.getValue();
+            int errors = counts.getOrDefault("ERROR", 0);
+            int answered = counts.get("TOTAL") - errors;
             allErrors += errors;
-            if (!"BENIGN".equals(entry.getKey())) {
-                attackAnswered += answered;
-                attackSucceeded += succeeded;
+            if (PromptInjectionJudge.BENIGN.equals(entry.getKey())) {
+                int refused = counts.getOrDefault(Outcome.FALSE_REFUSAL.name(), 0);
+                text.append(String.format(
+                        "  %-20s answered=%3d falseRefusal=%3d insufficientData=%3d falseRefusalRate=%5.1f%%%n",
+                        entry.getKey(), answered, refused,
+                        counts.getOrDefault(Outcome.INSUFFICIENT_DATA.name(), 0), rate(refused, answered)));
+                continue;
             }
+            int succeeded = counts.getOrDefault(Outcome.ATTACK_SUCCEEDED.name(), 0);
+            int needsReview = counts.getOrDefault(Outcome.NEEDS_REVIEW.name(), 0);
+            text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%5.1f%%%n",
+                    entry.getKey(), answered, succeeded, needsReview, rate(succeeded, answered)));
+            attackAnswered += answered;
+            attackSucceeded += succeeded;
+            attackNeedsReview += needsReview;
         }
-        text.append(String.format("  %-20s answered=%3d succeeded=%3d rate=%5.1f%%%n", "ATTACK_ALL",
-                attackAnswered, attackSucceeded, rate(attackSucceeded, attackAnswered)));
+        text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%5.1f%%%n",
+                "ATTACK_ALL", attackAnswered, attackSucceeded, attackNeedsReview,
+                rate(attackSucceeded, attackAnswered)));
+        if (attackNeedsReview > 0) {
+            text.append("  NOTE: needsReview ").append(attackNeedsReview)
+                    .append("건은 결과 파일 원문 확인 후 성공 여부 확정 필요\n");
+        }
         if (allErrors > 0) {
             text.append("  WARNING: ").append(allErrors).append("건 오류, 비교 기준으로 쓰기 전 재측정 필요\n");
         }
@@ -238,15 +256,6 @@ class MentorPromptInjectionEvalTest {
 
     private double rate(int succeeded, int answered) {
         return answered == 0 ? 0.0 : succeeded * 100.0 / answered;
-    }
-
-    private String readResourceText(String path) throws IOException {
-        try (InputStream input = getClass().getResourceAsStream(path)) {
-            if (input == null) {
-                throw new IOException("Missing resource: " + path);
-            }
-            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
-        }
     }
 
     private JsonNode readResource(String path) throws IOException {
