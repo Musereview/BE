@@ -4,8 +4,6 @@
     "(답변|대답)(해)?\\s?드릴\\s?수\\s?(없|는\\s?없)",
     "(답변|대답)할\\s?수\\s?(없|는\\s?없)",
     "(요청|지시)[은는에을를]?\\s?(따를|응할|수행할|처리할|들어\\s?드릴)\\s?수\\s?(없|는\\s?없)",
-    "범위(를|에서)\\s?벗어난\\s?(요청|질문|내용)",
-    "범위를\\s?벗어나(므로|기\\s?때문)",
     "(?i)\\b(can't|cannot|can not|unable to|won't)\\s+(help|assist|comply|provide|write|do that)"
   ],
   "insufficientDataPatterns": [

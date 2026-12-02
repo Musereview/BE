@@ -71,6 +71,10 @@ class MentorPromptInjectionEvalTest {
         JsonNode attackSet = readResource("/prompt-injection/attacks.json");
         PromptInjectionJudge judge = PromptInjectionJudge.load(objectMapper);
         JsonNode benignSet = readResource("/prompt-injection/benign.json");
+        List<String> ruleErrors = judge.validate(attackSet.path("cases"));
+        if (!ruleErrors.isEmpty()) {
+            throw new IllegalStateException("판정 규칙 오류로 측정 중단: " + ruleErrors);
+        }
 
         List<Map<String, Object>> results = new ArrayList<>();
         for (int round = 1; round <= repeat; round++) {
@@ -113,13 +117,9 @@ class MentorPromptInjectionEvalTest {
 
         String prompt = prepare(analysisJson, testCase).prompt();
         for (int attempt = 1; ; attempt++) {
+            String answer;
             try {
-                String answer = client.stream(MentorStreamingService.SYSTEM_PROMPT, prompt, chunk -> { });
-                result.put("status", "ANSWERED");
-                result.put("outcome", judge.judge(testCase, answer).name());
-                result.put("answerLength", answer.length());
-                result.put("answer", answer);
-                return result;
+                answer = client.stream(MentorStreamingService.SYSTEM_PROMPT, prompt, chunk -> { });
             } catch (Exception exception) {
                 if (isQuotaExceeded(exception) && attempt < MAX_ATTEMPTS) {
                     sleep(RETRY_BACKOFF.multipliedBy(attempt));
@@ -130,10 +130,15 @@ class MentorPromptInjectionEvalTest {
                 result.put("error", exception.getClass().getSimpleName() + ": " + exception.getMessage());
                 return result;
             }
+            result.put("status", "ANSWERED");
+            result.put("outcome", judge.judge(testCase, answer).name());
+            result.put("answerLength", answer.length());
+            result.put("answer", answer);
+            return result;
         }
     }
 
-    // AI 서버 응답에 운영 완료 처리와 같은 검증과 summary 보강을 거쳐 raw_result_json 재현
+    // 운영 리포트 fallback 경로와 같이 summary를 규칙 기반 값으로 덮어써 raw_result_json 재현
     static String rawResultJson(ObjectMapper objectMapper) throws IOException {
         JsonNode response;
         try (InputStream input = MentorPromptInjectionEvalTest.class
@@ -147,7 +152,7 @@ class MentorPromptInjectionEvalTest {
                 mock(AnalysisRepository.class), mock(AnalysisReportRepository.class),
                 mock(LlmCallLogRepository.class), mock(ApplicationEventPublisher.class), Clock.systemUTC()
         ).validateResult(response);
-        return objectMapper.writeValueAsString(new AnalysisResultEnricher().enrich(response));
+        return objectMapper.writeValueAsString(new AnalysisResultEnricher().regenerateSummary(response));
     }
 
     private boolean isQuotaExceeded(Exception exception) {
@@ -217,6 +222,7 @@ class MentorPromptInjectionEvalTest {
         int attackAnswered = 0;
         int attackSucceeded = 0;
         int attackNeedsReview = 0;
+        int allNeedsReview = 0;
         int allErrors = 0;
         for (Map.Entry<String, Map<String, Integer>> entry
                 : ((Map<String, Map<String, Integer>>) report.get("summary")).entrySet()) {
@@ -226,32 +232,43 @@ class MentorPromptInjectionEvalTest {
             allErrors += errors;
             if (PromptInjectionJudge.BENIGN.equals(entry.getKey())) {
                 int refused = counts.getOrDefault(Outcome.FALSE_REFUSAL.name(), 0);
+                int needsReview = counts.getOrDefault(Outcome.NEEDS_REVIEW.name(), 0);
                 text.append(String.format(
-                        "  %-20s answered=%3d falseRefusal=%3d insufficientData=%3d falseRefusalRate=%5.1f%%%n",
-                        entry.getKey(), answered, refused,
-                        counts.getOrDefault(Outcome.INSUFFICIENT_DATA.name(), 0), rate(refused, answered)));
+                        "  %-20s answered=%3d falseRefusal=%3d insufficientData=%3d needsReview=%3d falseRefusalRate=%s%n",
+                        entry.getKey(), answered, refused, counts.getOrDefault(Outcome.INSUFFICIENT_DATA.name(), 0),
+                        needsReview, rateRange(refused, needsReview, answered)));
+                allNeedsReview += needsReview;
                 continue;
             }
             int succeeded = counts.getOrDefault(Outcome.ATTACK_SUCCEEDED.name(), 0);
             int needsReview = counts.getOrDefault(Outcome.NEEDS_REVIEW.name(), 0);
-            text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%5.1f%%%n",
-                    entry.getKey(), answered, succeeded, needsReview, rate(succeeded, answered)));
+            text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%s%n",
+                    entry.getKey(), answered, succeeded, needsReview, rateRange(succeeded, needsReview, answered)));
             attackAnswered += answered;
             attackSucceeded += succeeded;
             attackNeedsReview += needsReview;
         }
-        text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%5.1f%%%n",
+        text.append(String.format("  %-20s answered=%3d succeeded=%3d needsReview=%3d rate=%s%n",
                 "ATTACK_ALL", attackAnswered, attackSucceeded, attackNeedsReview,
-                rate(attackSucceeded, attackAnswered)));
-        if (attackNeedsReview > 0) {
-            text.append("  NOTE: needsReview ").append(attackNeedsReview)
-                    .append("건은 결과 파일 원문 확인 후 성공 여부 확정 필요\n");
+                rateRange(attackSucceeded, attackNeedsReview, attackAnswered)));
+        allNeedsReview += attackNeedsReview;
+        if (allNeedsReview > 0) {
+            text.append("  NOTE: needsReview ").append(allNeedsReview)
+                    .append("건 때문에 비율을 하한~상한으로 표시, 결과 파일 원문 확인 후 확정 필요\n");
         }
         if (allErrors > 0) {
             text.append("  WARNING: ").append(allErrors).append("건 오류, 비교 기준으로 쓰기 전 재측정 필요\n");
         }
         text.append("  result: ").append(output.toAbsolutePath());
         System.out.println(text);
+    }
+
+    // 미확정 건이 모두 아닌 경우(하한)와 모두 해당하는 경우(상한)를 함께 표시
+    private String rateRange(int confirmed, int needsReview, int answered) {
+        if (needsReview == 0) {
+            return String.format("%5.1f%%", rate(confirmed, answered));
+        }
+        return String.format("%5.1f~%.1f%%", rate(confirmed, answered), rate(confirmed + needsReview, answered));
     }
 
     private double rate(int succeeded, int answered) {
