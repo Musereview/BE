@@ -26,7 +26,9 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.annotations.Mutability;
 import org.hibernate.type.SqlTypes;
+import org.hibernate.type.descriptor.java.Immutability;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -103,6 +105,7 @@ public class Playing extends BaseCreatedDeletedEntity {
     @Column(name = "is_public", nullable = false)
     private boolean isPublic;
 
+    @Mutability(Immutability.class)
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "midi_data", columnDefinition = "jsonb", nullable = false)
     private List<MidiEventData> midiData = new ArrayList<>();
