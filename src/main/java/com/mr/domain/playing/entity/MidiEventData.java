@@ -5,9 +5,11 @@ import com.fasterxml.jackson.annotation.JsonProperty;
 import com.mr.domain.playing.entity.enums.MidiType;
 import com.mr.domain.playing.exception.MidiEventErrorStatus;
 import com.mr.global.apipayload.exception.GeneralException;
+import lombok.EqualsAndHashCode;
 import lombok.Getter;
 
 @Getter
+@EqualsAndHashCode
 public class MidiEventData {
 
     // 동일 timestamp 내 순서 값
